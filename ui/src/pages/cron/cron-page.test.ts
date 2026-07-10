@@ -130,7 +130,7 @@ afterEach(() => {
 });
 
 describe("CronPage lifecycle", () => {
-  it("replaces all mutable page state on each connection epoch", async () => {
+  it("preserves page data across same-client disconnects but resets on gateway replacement", async () => {
     const request = createRequest();
     const client = { request } as unknown as GatewayBrowserClient;
     const gateway = createGateway(client, true);
@@ -149,13 +149,30 @@ describe("CronPage lifecycle", () => {
     const disconnectedState = page.cron;
 
     expect(disconnectedState).not.toBe(connectedState);
-    expect(disconnectedState.cronStatus).toBeNull();
-    expect(disconnectedState.cronJobs).toEqual([]);
+    expect(disconnectedState.connected).toBe(false);
+    expect(disconnectedState.cronStatus).toEqual({ enabled: true, jobs: 1 });
+    expect(disconnectedState.cronJobs).toEqual([{ id: "old" }]);
+    expect(page.cronModelSuggestions).toEqual(["old/model"]);
+    expect(page.quickCreateOpen).toBe(true);
+
+    request.mockClear();
+    gateway.emitSnapshot({ connected: true });
+    await vi.waitFor(() =>
+      expect(request.mock.calls.map(([method]) => method)).toEqual(
+        expect.arrayContaining(["cron.status", "cron.list", "cron.runs", "models.list"]),
+      ),
+    );
+    expect(page.cron).not.toBe(disconnectedState);
+
+    const replacementGateway = createGateway(client, false);
+    page.context = createContext(replacementGateway);
+    page.requestUpdate();
+    await page.updateComplete;
+
+    expect(page.cron.cronStatus).toBeNull();
+    expect(page.cron.cronJobs).toEqual([]);
     expect(page.cronModelSuggestions).toEqual([]);
     expect(page.quickCreateOpen).toBe(false);
-
-    gateway.emitSnapshot({ connected: true });
-    expect(page.cron).not.toBe(disconnectedState);
   });
 
   it("rejects model suggestions from an earlier connection epoch", async () => {

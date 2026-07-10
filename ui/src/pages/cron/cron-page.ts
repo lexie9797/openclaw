@@ -68,6 +68,7 @@ class CronPage extends OpenClawLightDomElement {
   @state() private quickCreateDraft: CronQuickCreateDraft | null = null;
 
   private modelSuggestionsState: CronState | null = null;
+  private reconnectRefreshPending = false;
   private gatewaySource?: ApplicationContext["gateway"];
   private readonly subscriptions = new SubscriptionsController(this)
     .watch(
@@ -121,6 +122,7 @@ class CronPage extends OpenClawLightDomElement {
   }
 
   private resetGatewayState(snapshot: Partial<Pick<CronState, "client" | "connected">> = {}) {
+    this.reconnectRefreshPending = false;
     this.cron = createInitialCronState(snapshot);
     this.agentsList = snapshot.connected ? this.context.agents.state.agentsList : null;
     this.cronModelSuggestions = [];
@@ -134,14 +136,23 @@ class CronPage extends OpenClawLightDomElement {
     snapshot: ApplicationContext["gateway"]["snapshot"],
     sourceChanged: boolean,
   ) {
-    if (
-      sourceChanged ||
-      this.cron.client !== snapshot.client ||
-      this.cron.connected !== snapshot.connected
-    ) {
+    const clientChanged = this.cron.client !== snapshot.client;
+    const connectionChanged = this.cron.connected !== snapshot.connected;
+    if (sourceChanged || clientChanged) {
       // Each connection epoch owns a fresh mutable state object. In-flight work
       // can finish against the old object without leaking into the next session.
       this.resetGatewayState(snapshot);
+      return;
+    }
+    if (connectionChanged) {
+      if (!snapshot.connected && snapshot.client) {
+        this.reconnectRefreshPending = true;
+      }
+      this.cron = {
+        ...this.cron,
+        client: snapshot.client,
+        connected: snapshot.connected,
+      };
     }
   }
 
@@ -156,7 +167,10 @@ class CronPage extends OpenClawLightDomElement {
     if (!this.agentsList && !this.context.agents.state.agentsLoading) {
       void this.context.agents.ensureList();
     }
-    if (!this.cron.cronStatus && !this.cron.cronLoading) {
+    if (this.reconnectRefreshPending && !this.cron.cronLoading) {
+      this.reconnectRefreshPending = false;
+      void this.refreshCron({ tableFilters: true });
+    } else if (!this.cron.cronStatus && !this.cron.cronLoading) {
       void this.refreshCron({ tableFilters: true });
     } else if (!this.cron.cronRuns.length && !this.cron.cronRunsLoadingMore) {
       void this.loadRuns(this.cron.cronRunsScope === "all" ? null : this.cron.cronRunsJobId);
